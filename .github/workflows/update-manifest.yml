@@ -1,0 +1,63 @@
+# Regenera updates.json (manifiesto de la app Zebra OS Update) y lo sube como asset de la
+# release fija "manifest". Copiar a copa-zebra-os-updates/.github/workflows/update-manifest.yml
+name: Update manifest
+
+on:
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Nunca dos ejecuciones a la vez (publicar varias releases seguidas): se encolan.
+concurrency:
+  group: update-manifest
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    # La propia release "manifest" no dispara nada (además, lo subido con GITHUB_TOKEN no
+    # vuelve a disparar workflows: sin bucles).
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name != 'manifest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure the "manifest" release exists
+        run: |
+          if ! gh release view manifest >/dev/null 2>&1; then
+            gh release create manifest --title "Update manifest" \
+              --notes "updates.json for the Zebra OS Update app. Do not delete or rename." \
+              --latest=false
+          fi
+
+      - name: Download previous manifest (to reuse SHA-256 of unchanged assets)
+        run: |
+          gh release download manifest --pattern updates.json --output previous.json --clobber \
+            || echo '{}' > previous.json
+
+      - name: Build and validate updates.json
+        run: python scripts/build_manifest.py --out updates.json --previous previous.json
+
+      - name: Upload updates.json (replace)
+        run: gh release upload manifest updates.json --clobber
+
+      - name: Summary
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          m = json.load(open("updates.json"))
+          print(f"### updates.json: {len(m['packages'])} packages (generated {m['generated_at']})")
+          for p in m["packages"]:
+              print(f"- `{p['file']}` {p['size']} bytes sha256 `{p['sha256'][:12]}…`")
+          EOF
